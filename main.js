@@ -691,7 +691,9 @@ var AutocorrectSettingsTab = class extends import_obsidian.PluginSettingTab {
         desc: "Select or create a Groq key in Obsidian\u2019s secret storage. Groq usage limits and charges may apply.",
         render: (row) => {
           if (!(0, import_obsidian.requireApiVersion)("1.11.4")) return;
-          new import_obsidian.SecretComponent(plugin.app, row.controlEl).setValue(plugin.secretName).onChange((name) => plugin.setReview(plugin.mode, name != null ? name : ""));
+          const secret = new import_obsidian.SecretComponent(plugin.app, row.controlEl);
+          if (plugin.secretName) secret.setValue(plugin.secretName);
+          secret.onChange((name) => plugin.setReview(plugin.mode, name != null ? name : ""));
         }
       },
       {

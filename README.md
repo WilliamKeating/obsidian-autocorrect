@@ -2,6 +2,8 @@
 
 Type `I recieved teh notes from [[Maya]]` and you get `I received the notes from [[Maya]]`. Inline Autocorrect fixes common English spelling mistakes as you finish each word. It works offline without an account or an API key.
 
+![Inline Autocorrect fixes two typos and preserves a note link.](docs/inline-autocorrect.png)
+
 - **Keep typing.** A space or punctuation finishes a word. **Correct on Enter** also checks the last word when you start a new line.
 - **Undo a fix.** Your original spelling comes back and automatic checks skip it for the rest of the editor session.
 - **Keep your vocabulary.** Add names and technical terms to **Personal words**, separated by commas or new lines.

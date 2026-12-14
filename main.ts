@@ -378,9 +378,9 @@ class AutocorrectSettingsTab extends PluginSettingTab {
 				desc: "Select or create a Groq key in Obsidian’s secret storage. Groq usage limits and charges may apply.",
 				render: row => {
 					if (!requireApiVersion("1.11.4")) return;
-					new SecretComponent(plugin.app, row.controlEl)
-						.setValue(plugin.secretName)
-						.onChange(name => plugin.setReview(plugin.mode, name ?? ""));
+					const secret = new SecretComponent(plugin.app, row.controlEl);
+					if (plugin.secretName) secret.setValue(plugin.secretName);
+					secret.onChange(name => plugin.setReview(plugin.mode, name ?? ""));
 				},
 			},
 			{

@@ -318,29 +318,17 @@ test("Autocorrect in a temporary Obsidian vault", async () => {
 				await window.app.setting.open();
 				await window.app.setting.openTabById(id);
 			}, PLUGIN_ID);
-			await page.waitForTimeout(700);
-			for (const [index, surface] of context.pages().entries()) {
-				console.log("Settings surface", index, (await surface.locator("body").innerText()).slice(-1400));
-				await surface.screenshot({ path: `test-results/window-${index}.png`, scale: "css" });
-			}
-			// Desktop versions may give Settings its own window.
+			// Desktop versions may give Settings its own window. Secret controls
+			// can add a warning icon inside the label when no key is linked.
 			await expect.poll(async () => {
 				for (const surface of context.pages()) {
-					const personal = surface.getByText("Personal words", { exact: true });
-					if (await personal.first().isVisible()) {
-						return surface.getByText("Groq API key", { exact: true }).count();
+					const visible = (await surface.locator("body").innerText()).replace(/\s+/g, " ");
+					if (["Personal words", "Groq review", "Groq API key"].every(label => visible.includes(label))) {
+						return true;
 					}
 				}
-				return 0;
-			}).toBe(1);
-			if (process.env.LISTING_SCREENSHOTS) {
-				for (const surface of context.pages()) {
-					if (!await surface.getByText("Personal words", { exact: true }).first().isVisible()) continue;
-					await surface.setViewportSize({ width: 1200, height: 800 });
-					await surface.waitForTimeout(350);
-					await surface.screenshot({ path: "test-results/settings.png", scale: "css" });
-				}
-			}
+				return false;
+			}).toBe(true);
 		});
 	} finally {
 		if (browser) {
