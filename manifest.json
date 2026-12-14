@@ -3,7 +3,7 @@
 	"name": "Obsidian Autocorrect",
 	"version": "2.1.0",
 	"minAppVersion": "1.5.3",
-	"description": "Autocorrects spelling mistakes in Obsidian using a large language model.",
+	"description": "Fix common English typos as you type, with optional Groq review for harder spelling mistakes.",
 	"author": "William Keating",
 	"authorUrl": "https://github.com/WilliamKeating/obsidian-autocorrect",
 	"fundingUrl": "https://www.buymeacoffee.com/williamkeating",

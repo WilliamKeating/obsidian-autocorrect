@@ -13,7 +13,7 @@ test.skip(
 	"Set OBSIDIAN_PATH to an Obsidian desktop executable to run E2E tests."
 );
 
-test("manual command corrects a note through Obsidian", async () => {
+test("Autocorrect in a temporary Obsidian vault", async () => {
 	test.setTimeout(120_000);
 
 	const root = await mkdtemp(path.join(os.tmpdir(), "obsidian-autocorrect-e2e-"));
@@ -47,7 +47,7 @@ test("manual command corrects a note through Obsidian", async () => {
 	await writeFile(
 		path.join(pluginDir, "data.json"),
 		JSON.stringify({
-			api_key: "test-key",
+			api_key: "",
 			automatic_correction: false,
 			correct_on_enter: false,
 			status_notices: false,
@@ -82,14 +82,16 @@ test("manual command corrects a note through Obsidian", async () => {
 		console.log("Launching Obsidian test process");
 		obsidian = spawn(process.env.OBSIDIAN_PATH as string, [
 			vault,
+			`--user-data-dir=${obsidianConfigDir}`,
 			`--remote-debugging-port=${remoteDebuggingPort}`,
-			"--no-sandbox",
+			...(process.platform === "linux" ? ["--no-sandbox"] : []),
 			"--disable-gpu",
 		], {
 			detached: true,
 			env: {
 				...process.env,
 				XDG_CONFIG_HOME: xdgConfigHome,
+				HOME: root,
 			},
 		});
 		obsidian.stdout.on("data", (data) => process.stdout.write(data));
@@ -111,24 +113,6 @@ test("manual command corrects a note through Obsidian", async () => {
 		page.on("pageerror", (error) =>
 			console.error(`Obsidian page error: ${error.message}`)
 		);
-
-		await page.route("https://api.groq.com/**", async (route) => {
-			await route.fulfill({
-				status: 200,
-				contentType: "application/json",
-				body: JSON.stringify({
-					choices: [
-						{
-							message: {
-								content: JSON.stringify({
-									corrected: "the quick brown fox",
-								}),
-							},
-						},
-					],
-				}),
-			});
-		});
 
 		await page.waitForFunction(() => Boolean(window.app?.workspace), undefined, {
 			timeout: 30_000,
@@ -163,15 +147,6 @@ test("manual command corrects a note through Obsidian", async () => {
 			PLUGIN_ID,
 			{ timeout: 30_000 }
 		);
-		await page.evaluate((id) => {
-			const plugin = window.app.plugins.plugins?.[id];
-			if (!plugin) {
-				throw new Error("Autocorrect plugin was not loaded.");
-			}
-			plugin.getLLMResponse = async () => ({
-				corrected_spelling: "the quick brown fox",
-			});
-		}, PLUGIN_ID);
 		console.log("Plugin loaded");
 
 		await page.evaluate(async ({ commandId }) => {
@@ -201,7 +176,131 @@ test("manual command corrects a note through Obsidian", async () => {
 			)
 			.toBe("the quick brown fox");
 
-		console.log("Editor text corrected");
+		await page.bringToFront();
+		const setNote = async (text: string, line = 0) => {
+			await page.evaluate(({ text, line }) => {
+				const editor = window.app.workspace.activeEditor.editor;
+				editor.setValue(text);
+				editor.setCursor({ line, ch: editor.getLine(line).length });
+				editor.focus();
+			}, { text, line });
+			await page.waitForFunction(() => {
+				const editor = window.app.workspace.activeEditor?.editor;
+				editor?.focus();
+				return editor?.cm.hasFocus;
+			}, undefined, { timeout: 5000 });
+		};
+		// Feed the real editor input transactions so a startup dialog or the OS
+		// spellchecker can't intercept keystrokes sent by the test harness.
+		const type = (insert: string, remove = 0) => page.evaluate(({ insert, remove }) => {
+			const cm = window.app.workspace.activeEditor.editor.cm;
+			cm.focus();
+			const to = cm.state.selection.main.head;
+			const from = to - remove;
+			cm.dispatch({
+				changes: { from, to, insert }, selection: { anchor: from + insert.length },
+				userEvent: remove ? "delete.backward" : "input.type",
+			});
+		}, { insert, remove });
+		const note = () => page.evaluate(() => window.app.workspace.activeEditor.editor.getValue());
+		const run = () => page.evaluate(id => { window.app.commands.executeCommandById(id); }, COMMAND_ID);
+
+		await test.step("Manual edits preserve protected Markdown and hard breaks", async () => {
+			const mixed = "- [ ] **teh** [[teh]] #teh `teh` $teh$ [teh](https://teh.net) freind  ";
+			await setNote(mixed);
+			await run();
+			expect(await note()).toBe(mixed.replace("**teh**", "**the**").replace("freind", "friend"));
+			const blocks = "---\ntitle: teh\n---\n~~~js\nconst teh = 1;\n~~~\n%%\nteh remark\n%%\n$$\nteh\n$$\n# teh";
+			for (const line of [1, 4, 7, 10, 12]) {
+				await setNote(blocks, line);
+				await run();
+				expect(await note()).toBe(blocks);
+			}
+		});
+
+		await test.step("Typing, undo, ignored words and Enter without a key", async () => {
+			await page.evaluate(id => {
+				const settings = window.app.plugins.plugins[id].settings;
+				settings.automatic_correction = true;
+				settings.correct_on_enter = true;
+				settings.ignored_words = "wiht";
+			}, PLUGIN_ID);
+			await setNote("Write ");
+			await type("sentnce");
+			await expect.poll(note).toBe("Write sentnce");
+			await type(" ");
+			await expect.poll(note).toBe("Write sentence ");
+			// Confirm that our plugin, rather than system spellcheck, made the edit.
+			expect(await page.evaluate(id =>
+				[...window.app.plugins.plugins[id].sessions].some(
+					session => session.applied.get("sentnce") === "sentence"
+				), PLUGIN_ID)).toBe(true);
+			await page.evaluate(() => window.app.workspace.activeEditor.editor.undo());
+			await expect.poll(note).toBe("Write sentnce ");
+			for (const part of ["sentnce ", "wiht ", "teh,", " actully"]) await type(part);
+			await page.evaluate(() => window.app.workspace.activeEditor.editor.exec("newlineAndIndent"));
+			await expect.poll(note).toBe("Write sentnce sentnce wiht the, actually\n");
+			await type("next");
+			await expect.poll(note).toBe("Write sentnce sentnce wiht the, actually\nnext");
+		});
+
+		await test.step("Use only the masked line and discard a stale Groq result", async () => {
+			await page.evaluate(id => {
+				const plugin = window.app.plugins.plugins[id];
+				plugin.settings.api_key = "test-only";
+				plugin.settings.automatic_correction = false;
+				plugin.getLLMResponse = async (text: string) => {
+					window.reviewInput = text;
+					return text.replace("alternitive", "alternative");
+				};
+			}, PLUGIN_ID);
+			await setNote("An alternitive [[Private]] and `secret`  ");
+			await run();
+			await expect.poll(note).toBe("An alternative [[Private]] and `secret`  ");
+			expect(await page.evaluate(() => window.reviewInput)).not.toMatch(/Private|secret/);
+
+			await page.evaluate(id => {
+				window.app.plugins.plugins[id].getLLMResponse = () =>
+					new Promise(resolve => { window.respond = resolve; });
+			}, PLUGIN_ID);
+			await setNote("An alternitive");
+			await run();
+			await page.waitForFunction(() => typeof window.respond === "function");
+			await type(" draft");
+			await page.evaluate(() => window.respond("An alternative"));
+			expect(await note()).toBe("An alternitive draft");
+
+			// Returning to identical text must not revive a stale request.
+			await setNote("An alternitive");
+			await run();
+			await type("s");
+			await type("", 1);
+			await page.evaluate(() => window.respond("An alternative"));
+			expect(await note()).toBe("An alternitive");
+		});
+
+		await test.step("Delayed review waits for a completed word", async () => {
+			await page.evaluate(id => {
+				const plugin = window.app.plugins.plugins[id];
+				plugin.settings.automatic_correction = true;
+				// Complete this check before external spelling tools can act.
+				plugin.settings.correction_delay_ms = 10;
+				window.calls = [];
+				plugin.getLLMResponse = async (text: string) => {
+					window.calls.push(text);
+					return text.replace("alternitive", "alternative");
+				};
+			}, PLUGIN_ID);
+			await setNote("Try an ");
+			await type("alternitive");
+			await page.waitForTimeout(50);
+			expect(await note()).toBe("Try an alternitive");
+			expect(await page.evaluate(() => window.calls)).toEqual([]);
+			await type(" ");
+			await expect.poll(note).toBe("Try an alternative ");
+			expect(await page.evaluate(() => window.calls)).toEqual(["Try an alternitive"]);
+		});
+
 	} finally {
 		if (browser) {
 			await browser.close().catch(() => undefined);

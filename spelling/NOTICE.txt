@@ -1,0 +1,25 @@
+English.tsv is adapted from Robyn Speer's wordfreq 3.1.1 English data.
+https://github.com/rspeer/wordfreq/tree/v3.1.1
+https://doi.org/10.5281/zenodo.7199437
+
+The English word list and frequencies are distributed under Creative Commons
+Attribution-ShareAlike 4.0 International.
+https://creativecommons.org/licenses/by-sa/4.0/
+
+Carrot selected lowercase ASCII words of length 3–20 from the first 50,000
+entries and rounded their Zipf frequencies to hundredths.
+Source acknowledgments from wordfreq include Google Books Ngram Viewer
+(https://books.google.com/ngrams), the Leeds Internet Corpus (University of
+Leeds Centre for Translation Studies, http://corpus.leeds.ac.uk/list.html),
+Wikipedia contributors (https://www.wikipedia.org), ParaCrawl
+(https://paracrawl.eu), OPUS OpenSubtitles 2018 and OpenSubtitles
+(https://www.opensubtitles.org), and streaming Twitter word statistics.
+
+SUBTLEX is freely available data by Marc Brysbaert and colleagues
+(http://crr.ugent.be/programs-data/subtitle-frequencies). For SUBTLEX-US see
+Brysbaert, M. and New, B. (2009), Behavior Research Methods 41, 977–990.
+https://doi.org/10.3758/BRM.41.4.977
+
+The additional spelling exceptions are a filtered, lowercased subset of the
+macOS web2 list (Webster's Second International, James A. Woods, BSD word
+lists). Only entries that conflict with the local heuristic are included.

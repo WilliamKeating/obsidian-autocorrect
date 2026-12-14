@@ -1,265 +1,253 @@
 import {
-	Plugin,
-	MarkdownView,
-	Editor,
-	MarkdownFileInfo,
-	Notice,
-	RequestUrlParam,
-	requestUrl,
-	PluginSettingTab,
-	Setting,
-	App,
+	App, Editor, Notice, Plugin, PluginSettingTab, Setting, editorInfoField, requestUrl,
 } from "obsidian";
+import { isolateHistory } from "@codemirror/commands";
+import { ensureSyntaxTree } from "@codemirror/language";
+import { Line, Transaction } from "@codemirror/state";
+import { EditorView, ViewPlugin, ViewUpdate } from "@codemirror/view";
 import {
-	buildCorrectionPrompt,
-	parseCorrectionResponse,
-	shouldCorrectLine,
-	validateCorrection,
+	Edit, instructions, localEdits, shouldCorrectLine, parseCorrectionResponse, remoteEdits, reviewText,
 } from "./correction";
 
-interface PluginSettings {
-	api_key: string;
-	status_notices: boolean;
-	automatic_correction: boolean;
-	correct_on_enter: boolean;
-	correction_delay_ms: number;
-	model: string;
-}
-
-const DEFAULT_SETTINGS: PluginSettings = {
+const DEFAULT_SETTINGS = {
 	status_notices: false,
 	api_key: "",
 	automatic_correction: true,
 	correct_on_enter: true,
 	correction_delay_ms: 1200,
 	model: "openai/gpt-oss-120b",
+	ignored_words: "",
 };
 
 export default class AutoCorrecter extends Plugin {
-	settings: PluginSettings;
-	pendingCorrections: Map<string, ReturnType<typeof setTimeout>> = new Map();
-	lastAppliedTextByLine: Map<string, string> = new Map();
-	hasShownMissingApiKeyNotice = false;
+	settings: typeof DEFAULT_SETTINGS;
+	sessions = new Set<TypingSession>();
+	epoch = 0;
+	private retryAfter = 0;
 
 	async onload() {
-		await this.loadSettings();
-		this.onKeyDown = this.onKeyDown.bind(this);
-		this.registerDomEvent(document, "keydown", this.onKeyDown, true);
-		this.registerEvent(
-			this.app.workspace.on("editor-change", (editor, info) =>
-				this.onEditorChange(editor, info)
-			)
-		);
+		this.settings = { ...DEFAULT_SETTINGS, ...await this.loadData() };
+		this.registerEditorExtension(ViewPlugin.define(view => new TypingSession(view, this)));
 		this.addCommand({
 			id: "autocorrect-current-line",
 			name: "Autocorrect current line",
-			editorCallback: async (_editor, view) => {
-				if (view instanceof MarkdownView) {
-					await this.correctLine(view.editor, view.editor.getCursor().line);
+			editorCallback: (editor: Editor) => {
+				for (const session of this.sessions) {
+					if (session.info?.editor === editor) return session.manual();
 				}
 			},
 		});
 		this.addSettingTab(new SettingTab(this.app, this));
-		if (!this.settings.api_key) {
-			this.showMissingApiKeyNoticeOnce();
-		}
 	}
 
 	onunload() {
-		this.clearPendingCorrections();
-	}
-
-	async loadSettings() {
-		this.settings = Object.assign(
-			{},
-			DEFAULT_SETTINGS,
-			await this.loadData()
-		);
+		this.epoch++;
+		for (const session of this.sessions) session.destroy();
 	}
 
 	async saveSettings() {
+		this.epoch++;
+		this.retryAfter = 0;
+		for (const session of this.sessions) session.cancel();
 		await this.saveData(this.settings);
 	}
 
-	async onKeyDown(event: KeyboardEvent) {
-		if (
-			event.key === "Enter" &&
-			this.settings.automatic_correction &&
-			this.settings.correct_on_enter
-		) {
-			const view = this.app.workspace.getActiveViewOfType(MarkdownView);
-			if (view) {
-				const lineToCorrect = view.editor.getCursor().line;
-				this.scheduleCorrection(view.editor, lineToCorrect, 50);
-			}
-		}
-	}
-
-	onEditorChange(editor: Editor, _info: MarkdownView | MarkdownFileInfo) {
-		if (!this.settings.automatic_correction || editor.somethingSelected()) {
-			return;
-		}
-
-		const cursor = editor.getCursor();
-		this.scheduleCorrection(editor, cursor.line, this.settings.correction_delay_ms);
-	}
-
-	scheduleCorrection(editor: Editor, line: number, delayMs: number) {
-		const key = this.correctionKey(editor, line);
-		const existing = this.pendingCorrections.get(key);
-		if (existing) {
-			clearTimeout(existing);
-		}
-
-		const timeout = setTimeout(() => {
-			this.pendingCorrections.delete(key);
-			void this.correctLine(editor, line);
-		}, delayMs);
-
-		this.pendingCorrections.set(key, timeout);
-	}
-
-	clearPendingCorrections() {
-		this.pendingCorrections.forEach((timeout) => clearTimeout(timeout));
-		this.pendingCorrections.clear();
-	}
-
-	async correctLine(editor: Editor, line: number) {
-		if (line < 0 || line >= editor.lineCount()) {
-			return;
-		}
-
-		if (!this.settings.api_key) {
-			this.showMissingApiKeyNoticeOnce();
-			return;
-		}
-
-		const originalLine = editor.getLine(line);
-		const decision = shouldCorrectLine(originalLine);
-		if (!decision.shouldCorrect) {
-			return;
-		}
-
-		const key = this.correctionKey(editor, line);
-		if (this.lastAppliedTextByLine.get(key) === originalLine) {
-			return;
-		}
-
-		const originalBody = decision.editable.body;
-		let status: Notice | null = null;
-		if (this.settings.status_notices) {
-			status = new Notice(
-				"Correcting spelling on line " + (line + 1) + "...",
-				0
-			);
-		}
-
-		const response = await this.getLLMResponse(originalBody);
-		const validation = validateCorrection(
-			originalBody,
-			response.corrected_spelling ?? null
-		);
-
-		if (validation.accepted && validation.corrected) {
-			const latestLine = editor.getLine(line);
-			const latestDecision = shouldCorrectLine(latestLine);
-			if (
-				!latestDecision.shouldCorrect ||
-				latestDecision.editable.body !== originalBody
-			) {
-				status?.hide();
-				return;
-			}
-
-			const correctedLine =
-				latestDecision.editable.prefix + validation.corrected;
-			const cursor = editor.getCursor();
-			const cursorWasAtEnd = cursor.line === line && cursor.ch >= latestLine.length;
-
-			editor.setLine(line, correctedLine);
-			this.lastAppliedTextByLine.set(key, correctedLine);
-			if (cursorWasAtEnd) {
-				editor.setCursor({ line, ch: correctedLine.length });
-			}
-
-			if (status) {
-				status.hide();
-			}
-		} else {
-			if (status) {
-				status.hide();
-			}
-			if (response.error) {
-				new Notice(response.error);
-			}
-		}
-	}
-
-	async getLLMResponse(text: string): Promise<{
-		corrected_spelling?: string;
-		error?: string;
-	}> {
-		const url = "https://api.groq.com/openai/v1/chat/completions";
-		const apiKey = this.settings.api_key;
-		const content = buildCorrectionPrompt(text);
-
-		const headers: Record<string, string> = {
-			"Content-Type": "application/json",
-			Authorization: `Bearer ${apiKey}`,
-		};
-
-		const data = {
-			model: this.settings.model,
-			messages: [{ role: "user", content: content }],
-			temperature: 0,
-			max_tokens: Math.min(256, Math.max(32, text.length * 2)),
-		};
-
-		const params: RequestUrlParam = {
-			method: "POST",
-			headers,
-			body: JSON.stringify(data),
-			url: url,
-		};
+	async getLLMResponse(text: string, manual: boolean): Promise<string | null> {
+		if (!manual && Date.now() < this.retryAfter) return null;
+		const epoch = this.epoch;
+		const status = this.settings.status_notices ? new Notice("Checking spelling…", 10000) : null;
 		try {
-			const response: any = await requestUrl(params);
-			const content = response.json?.choices?.[0]?.message?.content;
-			if (typeof content !== "string") {
-				return { error: "Autocorrect returned an invalid response." };
+			const response = await requestUrl({
+				method: "POST",
+				url: "https://api.groq.com/openai/v1/chat/completions",
+				headers: {
+					"Content-Type": "application/json",
+					Authorization: "Bearer " + this.settings.api_key.trim(),
+				},
+				body: JSON.stringify({
+					model: this.settings.model,
+					messages: [
+						{ role: "system", content: instructions },
+						{ role: "user", content: JSON.stringify({ text }) },
+					],
+					temperature: 0,
+					max_tokens: 1024,
+				}),
+			});
+			const choice = response.json?.choices?.[0];
+			if (choice?.finish_reason !== "stop" || typeof choice.message?.content !== "string") return null;
+			return parseCorrectionResponse(choice.message.content);
+		} catch {
+			if (epoch === this.epoch && (manual || Date.now() >= this.retryAfter)) {
+				this.retryAfter = Date.now() + 60000;
+				new Notice("Groq unavailable. Local spelling still works. Check your key, model or connection.");
 			}
-
-			const parsedResponse = parseCorrectionResponse(content);
-			if (parsedResponse === null) {
-				return { error: "Autocorrect returned an empty response." };
-			}
-
-			return { corrected_spelling: parsedResponse };
-		} catch (error) {
-			console.error(error);
-			return {
-				error:
-					"Error correcting spelling. Make sure the Groq API key is correct and Internet is working.",
-			};
+			return null;
+		} finally {
+			status?.hide();
 		}
-	}
-
-	showMissingApiKeyNoticeOnce() {
-		if (this.hasShownMissingApiKeyNotice) {
-			return;
-		}
-
-		this.hasShownMissingApiKeyNotice = true;
-		new Notice(
-			"Please enter your Groq API key in the settings tab to use Obsidian AutoCorrect."
-		);
-	}
-
-	correctionKey(editor: Editor, line: number): string {
-		const view = this.app.workspace.getActiveViewOfType(MarkdownView);
-		const filePath = view?.editor === editor ? view.file?.path ?? "active" : "active";
-		return `${filePath}:${line}`;
 	}
 }
+
+// Use Obsidian's parser for multi-line constructs and the text mask for raw
+// URLs, paths and unfinished markup. Skip the line if parsing is behind.
+function prose(view: EditorView, line: Line): string {
+	if (line.length > 10000) return "";
+	const decision = shouldCorrectLine(line.text);
+	if (!decision.shouldCorrect) return "";
+	let text = decision.masked;
+	const tree = ensureSyntaxTree(view.state, line.to, 10);
+	if (!tree) return "";
+	tree.iterate({
+		from: line.from, to: line.to,
+		enter(node) {
+			if (!/frontmatter|codeblock|inline-code|comment|math|hashtag|link|blockid|header|url|html|table/i.test(node.name)) return;
+			const from = Math.max(0, node.from - line.from);
+			const to = Math.min(line.length, node.to - line.from);
+			if (from < to) text = text.slice(0, from) + " ".repeat(to - from) + text.slice(to);
+			return false;
+		},
+	});
+	return text;
+}
+
+class TypingSession {
+	private timer?: ReturnType<typeof setTimeout>;
+	private rejected = new Set<string>();
+	private applied = new Map<string, string>();
+	private pending = new Map<number, Line>();
+
+	constructor(readonly view: EditorView, private plugin: AutoCorrecter) {
+		plugin.sessions.add(this);
+	}
+
+	get info() { return this.view.state.field(editorInfoField, false); }
+
+	private ready() {
+		const { state, composing } = this.view;
+		return this.plugin.sessions.has(this) && this.info?.file && !state.readOnly &&
+			!composing && state.selection.ranges.length === 1 && state.selection.main.empty;
+	}
+
+	private ignored(manual: boolean) {
+		const words = this.plugin.settings.ignored_words.toLowerCase().split(/[\s,]+/);
+		return new Set(manual ? words : [...words, ...this.rejected]);
+	}
+
+	cancel() {
+		clearTimeout(this.timer);
+		this.pending.clear();
+	}
+
+	destroy() {
+		this.cancel();
+		this.plugin.sessions.delete(this);
+	}
+
+	update(update: ViewUpdate) {
+		if (!update.docChanged) return;
+		if (update.transactions.some(t => t.isUserEvent("autocorrect"))) return;
+		clearTimeout(this.timer);
+		// A changed line invalidates its pending review even if it is retyped
+		// exactly as before. Typing on the next line can continue after Enter.
+		for (const [number, original] of this.pending) {
+			if (number > update.state.doc.lines || update.state.doc.line(number).text !== original.text) {
+				this.pending.delete(number);
+			}
+		}
+		if (update.transactions.some(t => t.isUserEvent("undo"))) {
+			this.cancel();
+			update.changes.iterChanges((from, to, _a, _b, inserted) => {
+				if (inserted.length > 20) return;
+				const original = inserted.toString();
+				if (this.applied.get(original) === update.startState.sliceDoc(from, to)) {
+					if (this.rejected.size >= 100) this.rejected.delete(this.rejected.values().next().value);
+					this.rejected.add(original.toLowerCase());
+				}
+			});
+			return;
+		}
+		const settings = this.plugin.settings;
+		const typed = update.transactions.some(t =>
+			t.isUserEvent("input.type") || t.annotation(Transaction.userEvent) === "input");
+		if (!typed || !settings.automatic_correction || !this.ready() || !this.view.hasFocus) return;
+
+		const { doc, selection } = update.state;
+		const head = selection.main.head;
+		const current = doc.lineAt(head);
+		const entered = doc.lines > update.startState.doc.lines && current.number > 1;
+		if (entered && !settings.correct_on_enter) return;
+		const line = entered ? doc.line(current.number - 1) : current;
+		if (line.length > 10000) return;
+		const before = entered ? line.length : head - line.from;
+		const boundary = line.text.slice(0, before).match(/[\s.,!?;:…)"”*_~]+$/);
+		const end = before - (boundary?.[0].length ?? 0);
+
+		// Dispatch after CodeMirror finishes the input transaction.
+		queueMicrotask(() => {
+			if (this.view.state.doc !== doc || !this.ready() || !this.view.hasFocus ||
+				!settings.automatic_correction) return;
+			if (entered || boundary) this.fix(line, false, end);
+			if (!settings.api_key.trim()) return;
+			if (entered) void this.review(line.number, false, true);
+			else this.timer = setTimeout(() => void this.review(line.number, false, false),
+				settings.correction_delay_ms);
+		});
+	}
+
+	async manual() {
+		if (!this.ready()) return;
+		this.cancel();
+		const { doc, selection } = this.view.state;
+		const line = doc.lineAt(selection.main.head);
+		this.fix(line, true);
+		if (this.plugin.settings.api_key.trim()) await this.review(line.number, true, true);
+	}
+
+	private fix(line: Line, manual: boolean, end?: number) {
+		this.apply(line, localEdits(prose(this.view, line), this.ignored(manual), end));
+	}
+
+	private apply(line: Line, edits: Edit[]) {
+		if (!edits.length) return;
+		const changes = edits.map(({ from, to, insert }) => {
+			if (this.applied.size >= 100) this.applied.delete(this.applied.keys().next().value);
+			this.applied.set(line.text.slice(from, to), insert);
+			return { from: line.from + from, to: line.from + to, insert };
+		});
+		this.view.dispatch({ changes, userEvent: "autocorrect", annotations: isolateHistory.of("full") });
+	}
+
+	private async review(number: number, manual: boolean, finished: boolean) {
+		const { settings, epoch } = this.plugin;
+		if (!this.ready() || number > this.view.state.doc.lines || !settings.api_key.trim() ||
+			(!manual && (!settings.automatic_correction || !this.view.hasFocus))) return;
+		const file = this.info?.file;
+		const { doc, selection } = this.view.state;
+		const line = doc.line(number);
+		if (line.length > 1000) return;
+		const caret = finished ? undefined : selection.main.head - line.from;
+		const masked = reviewText(prose(this.view, line), this.ignored(manual), caret);
+		if (!masked || this.pending.get(number)?.text === line.text) return;
+		this.pending.set(number, line);
+		const text = masked.trim();
+		const offset = masked.length - masked.trimStart().length;
+		const result = await this.plugin.getLLMResponse(text, manual);
+		if (this.pending.get(number) !== line) return;
+		this.pending.delete(number);
+		if (!result || !this.ready() || epoch !== this.plugin.epoch ||
+			this.info?.file !== file || number > this.view.state.doc.lines ||
+			(!manual && !this.view.hasFocus)) return;
+		const latest = this.view.state.doc.line(number);
+		if (latest.from !== line.from || latest.text !== line.text ||
+			reviewText(prose(this.view, latest), this.ignored(manual), caret) !== masked) return;
+		const cursor = this.view.state.selection.main.head - latest.from;
+		const edits = remoteEdits(text, result).map(({ from, to, insert }) =>
+			({ from: from + offset, to: to + offset, insert }));
+		this.apply(latest, edits.filter(e => manual || cursor <= e.from || cursor >= e.to));
+	}
+}
+
 class SettingTab extends PluginSettingTab {
 	plugin: AutoCorrecter;
 
@@ -274,61 +262,49 @@ class SettingTab extends PluginSettingTab {
 		containerEl.empty();
 
 		new Setting(containerEl)
-			.setName("Groq API Key")
-			.setDesc(
-				"Create a account at https://www.groq.com/ and enter your API key for the plugin to work."
-			)
-			.addText((text) =>
-				text
-					.setPlaceholder("Enter your key")
-					.setValue(this.plugin.settings.api_key)
-					.onChange(async (value) => {
-						this.plugin.settings.api_key = value;
-						await this.plugin.saveSettings();
-					})
-			);
+			.setName("Automatic correction")
+			.setDesc("Fix common English typos when you type a space or punctuation. The current line command works even when this is off.")
+			.addToggle(toggle => toggle.setValue(this.plugin.settings.automatic_correction)
+				.onChange(async value => {
+					this.plugin.settings.automatic_correction = value;
+					await this.plugin.saveSettings();
+				}));
 
 		new Setting(containerEl)
-			.setName("Status Notices")
-			.setDesc("Show status notice popups when correcting spelling.")
-			.addToggle((toggle) => {
-				toggle
-					.setValue(this.plugin.settings.status_notices)
-					.onChange(async (value) => {
-						this.plugin.settings.status_notices = value;
-						await this.plugin.saveSettings();
-					});
-			});
+			.setName("Correct on Enter")
+			.setDesc("Check the last word when you start a new line.")
+			.addToggle(toggle => toggle.setValue(this.plugin.settings.correct_on_enter)
+				.onChange(async value => {
+					this.plugin.settings.correct_on_enter = value;
+					await this.plugin.saveSettings();
+				}));
 
 		new Setting(containerEl)
-			.setName("Automatic Correction")
-			.setDesc("Correct the active line automatically after typing pauses.")
-			.addToggle((toggle) => {
-				toggle
-					.setValue(this.plugin.settings.automatic_correction)
-					.onChange(async (value) => {
-						this.plugin.settings.automatic_correction = value;
-						await this.plugin.saveSettings();
-					});
-			});
+			.setName("Personal words")
+			.setDesc("Never change these words. Separate names or terms with commas or new lines.")
+			.addTextArea(text => text.setPlaceholder("Names, products, shorthand")
+				.setValue(this.plugin.settings.ignored_words)
+				.onChange(async value => {
+					this.plugin.settings.ignored_words = value;
+					await this.plugin.saveSettings();
+				}));
 
+		new Setting(containerEl).setName("Optional Groq review").setHeading();
 		new Setting(containerEl)
-			.setName("Correct after Enter")
-			.setDesc(
-				"When automatic correction is enabled, also correct the line you just finished after pressing Enter."
-			)
-			.addToggle((toggle) => {
-				toggle
-					.setValue(this.plugin.settings.correct_on_enter)
-					.onChange(async (value) => {
-						this.plugin.settings.correct_on_enter = value;
+			.setName("Groq API key")
+			.setDesc("Leave blank for offline use. Adding a key sends eligible lines to Groq for harder typos. The key is saved in this vault’s plugin settings.")
+			.addText(text => {
+				text.inputEl.type = "password";
+				text.setPlaceholder("Offline").setValue(this.plugin.settings.api_key)
+					.onChange(async value => {
+						this.plugin.settings.api_key = value.trim();
 						await this.plugin.saveSettings();
 					});
 			});
 
 		new Setting(containerEl)
-			.setName("Correction Delay")
-			.setDesc("Milliseconds to wait after typing stops before correcting.")
+			.setName("Review delay")
+			.setDesc("Wait this many milliseconds after typing stops before contacting Groq (minimum 300).")
 			.addText((text) =>
 				text
 					.setPlaceholder("1200")
@@ -343,7 +319,7 @@ class SettingTab extends PluginSettingTab {
 			);
 
 		new Setting(containerEl)
-			.setName("Groq Model")
+			.setName("Groq model")
 			.setDesc("OpenAI-compatible Groq model used for autocorrection.")
 			.addText((text) =>
 				text
@@ -355,5 +331,14 @@ class SettingTab extends PluginSettingTab {
 						await this.plugin.saveSettings();
 					})
 			);
+
+		new Setting(containerEl)
+			.setName("Show review status")
+			.setDesc("Show a notice while waiting for Groq.")
+			.addToggle(toggle => toggle.setValue(this.plugin.settings.status_notices)
+				.onChange(async value => {
+					this.plugin.settings.status_notices = value;
+					await this.plugin.saveSettings();
+				}));
 	}
 }

@@ -1,7 +1,7 @@
 {
 	"name": "obsidian-autocorrect",
 	"version": "2.1.0",
-	"description": "Autocorrects spelling mistakes in Obsidian using a large language model.",
+	"description": "Fix common English typos as you type, with optional Groq review for harder spelling mistakes.",
 	"main": "main.js",
 	"scripts": {
 		"dev": "node esbuild.config.mjs",
@@ -14,6 +14,10 @@
 	"author": "",
 	"license": "MIT",
 	"devDependencies": {
+		"@codemirror/commands": "6.3.3",
+		"@codemirror/language": "6.10.1",
+		"@codemirror/state": "6.4.0",
+		"@codemirror/view": "6.24.0",
 		"@playwright/test": "^1.44.1",
 		"@types/node": "^16.11.6",
 		"@typescript-eslint/eslint-plugin": "5.29.0",
