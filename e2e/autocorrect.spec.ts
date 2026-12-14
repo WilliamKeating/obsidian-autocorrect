@@ -280,6 +280,22 @@ test("Autocorrect in a temporary Obsidian vault", async () => {
 			expect(await page.evaluate(() => window.calls)).toEqual(["Try an alternitive"]);
 		});
 
+		await test.step("Show personal words and a masked key in plugin settings", async () => {
+			await page.evaluate(async id => {
+				await window.app.setting.open();
+				await window.app.setting.openTabById(id);
+			}, PLUGIN_ID);
+			// Desktop versions may give Settings its own window.
+			await expect.poll(async () => {
+				for (const surface of context.pages()) {
+					const personal = surface.getByText("Personal words", { exact: true });
+					if (await personal.first().isVisible()) {
+						return surface.locator('input[type="password"]:visible').count();
+					}
+				}
+				return 0;
+			}).toBe(1);
+		});
 	} finally {
 		if (browser) {
 			await browser.close().catch(() => undefined);
