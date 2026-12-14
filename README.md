@@ -1,21 +1,25 @@
 # Inline Autocorrect
 
-Type `Teh sentnce` followed by a space and you get `The sentence`. Common English spelling fixes work offline with no setup. The plugin checks the word you just finished and leaves ambiguous guesses alone.
+Type `I recieved teh notes from [[Maya]]` and you get `I received the notes from [[Maya]]`. Inline Autocorrect fixes common English spelling mistakes as you finish each word. It works offline without an account or an API key.
 
-- Type a space or punctuation to finish a word. **Correct on Enter** also checks the last word when you start a new line.
-- Use **Autocorrect current line** in the command palette to check a whole line, including pasted prose. This works with **Automatic correction** off.
-- Press **Undo** immediately after a correction to restore your spelling. Automatic checks then skip that spelling in this editor session. For a permanent exception, add it to **Personal words** in settings.
-- If you prefer to do every check yourself, turn off **Automatic correction** and assign a hotkey to the command.
+- **Keep typing.** A space or punctuation finishes a word. **Correct on Enter** also checks the last word when you start a new line.
+- **Undo a fix.** Your original spelling comes back and automatic checks skip it for the rest of the editor session.
+- **Keep your vocabulary.** Add names and technical terms to **Personal words**, separated by commas or new lines.
+- **Check pasted text.** Run **Autocorrect current line** from the command palette. You can assign a hotkey and turn off **Automatic correction** if you prefer manual checks.
 
-The plugin changes individual words. It uses the editor's Markdown parser to skip code blocks, frontmatter, headings, comments and math. It also masks links, tags, URLs and email addresses, so prose around them can still be corrected. Unusual syntax and unfamiliar names can fool it. Check changes with Undo if needed.
+The plugin changes individual words and leaves ambiguous guesses alone. It uses the editor's Markdown parser to skip code blocks, frontmatter, headings, comments and math. It also masks links, tags, URLs and email addresses so the prose around them can still be corrected. Unusual syntax and unfamiliar names can fool it.
 
 ## Optional Groq review
 
-Leave the API key blank to keep all spelling checks on your device. Optional review requires a [Groq account and API key](https://console.groq.com/keys). Groq usage limits and charges may apply. With a key, the plugin can send the text of the current line to Groq after a pause, on Enter or when you run the command. **Copying settings that contain a key enables review.** The key is saved in the plugin's data.json in the vault. Clear it to stop sending text.
+**Groq review is off by default.** Local correction is free. On Obsidian 1.11.4 or later, you can use Groq to check harder spelling mistakes. This requires a [Groq account and API key](https://console.groq.com/keys). Groq limits and charges may apply.
 
-Only lines up to 1,000 characters containing an unfamiliar lowercase English word are eligible. The plugin masks recognized protected spans and personal words before sending. Other prose on the line can contain sensitive information. Masking is best effort. Use offline mode for private notes.
+1. In **Settings → Inline Autocorrect**, select or create a Groq API key using Obsidian’s secret storage.
+2. Set **Groq review** to **Command only** to send eligible text when you run the command, or **Automatic and command** to include automatic checks after a pause or on Enter. Automatic checks also require **Automatic correction** to be on.
+3. Select **Off** to stop sending text. The review mode and secret name are specific to this vault on this device. The plugin does not save your key in its settings file.
 
-The default model is `openai/gpt-oss-120b`. The plugin rejects responses that change word count, punctuation or whitespace, and discards late responses if the line changed. Network failures leave local spelling active.
+The plugin sends at most one line per request directly to Groq. Only lines up to 1,000 characters containing an unfamiliar lowercase word qualify. Recognized protected spans and personal words are masked first. Other text on the line can contain sensitive information. Masking is best effort. Leave review off for private notes. See [Groq’s data handling policy](https://console.groq.com/docs/your-data).
+
+The default model is `openai/gpt-oss-120b`. The plugin rejects changes to word count, punctuation and whitespace. It discards late responses if the line changed. Network failures leave local spelling active.
 
 ## Manual installation
 
@@ -25,7 +29,7 @@ The default model is `openai/gpt-oss-120b`. The plugin rejects responses that ch
 
 ### Upgrading from Obsidian Autocorrect
 
-The plugin ID changed in 2.2.0. Disable the old plugin first to prevent duplicate corrections. To keep your settings, close Obsidian and copy just `data.json` from the old `obsidian-autocorrect` folder to the new `inline-autocorrect` folder before enabling it. This includes any saved Groq key. Skip the copy for a fresh offline setup. Reassign any hotkey for the current line command.
+The plugin ID changed in 2.2.0. Disable the old plugin first to prevent duplicate corrections. Install the new version in its own folder and reassign any hotkey. Enter personal words again in settings. Keep the old settings file private because it may contain a plaintext key. Inline Autocorrect ignores legacy keys. If you use Groq, set it up again using the instructions above.
 
 ## Development
 

@@ -1,5 +1,5 @@
 import {
-	App, Editor, Notice, Plugin, PluginSettingTab, Setting, editorInfoField, requestUrl,
+	App, Editor, Notice, Plugin, PluginSettingTab, Setting, SecretComponent, editorInfoField, requestUrl, requireApiVersion,
 } from "obsidian";
 import { isolateHistory } from "@codemirror/commands";
 import { ensureSyntaxTree } from "@codemirror/language";
@@ -11,7 +11,6 @@ import {
 
 const DEFAULT_SETTINGS = {
 	status_notices: false,
-	api_key: "",
 	automatic_correction: true,
 	correct_on_enter: true,
 	correction_delay_ms: 1200,
@@ -19,11 +18,31 @@ const DEFAULT_SETTINGS = {
 	ignored_words: "",
 };
 
+type ReviewMode = "off" | "manual" | "automatic";
+const REVIEW_PREFERENCE = "inline-autocorrect:groq";
+
+// Only remember consent and a secret name on this device, scoped to the vault.
+// Neither a copied data.json nor a synced API key can turn on network access.
 export default class AutoCorrecter extends Plugin {
 	settings: typeof DEFAULT_SETTINGS;
 	sessions = new Set<TypingSession>();
 	epoch = 0;
 	private retryAfter = 0;
+	mode: ReviewMode = "off";
+	secretName = "";
+
+	reviewEnabled(manual: boolean) {
+		return this.secretName !== "" &&
+			(this.mode === "automatic" || (manual && this.mode === "manual"));
+	}
+
+	setReview(mode: ReviewMode, secretName: string) {
+		if (!requireApiVersion("1.11.4")) return;
+		this.mode = mode;
+		this.secretName = secretName;
+		this.app.saveLocalStorage(REVIEW_PREFERENCE, { mode, secretName });
+		this.invalidateReviews();
+	}
 
 	async onload() {
 		const saved: unknown = await this.loadData();
@@ -34,6 +53,14 @@ export default class AutoCorrecter extends Plugin {
 				if (typeof value !== typeof DEFAULT_SETTINGS[key as keyof typeof DEFAULT_SETTINGS]) continue;
 				if (key === "correction_delay_ms" && (typeof value !== "number" || !Number.isSafeInteger(value) || value < 300 || value > 2147483647)) continue;
 				Object.assign(this.settings, { [key]: value });
+			}
+		}
+		if (requireApiVersion("1.11.4")) {
+			const preference: unknown = this.app.loadLocalStorage(REVIEW_PREFERENCE);
+			if (preference && typeof preference === "object" && "secretName" in preference &&
+				typeof preference.secretName === "string" && "mode" in preference) {
+				this.secretName = preference.secretName;
+				if (preference.mode === "manual" || preference.mode === "automatic") this.mode = preference.mode;
 			}
 		}
 		this.registerEditorExtension(ViewPlugin.define(view => new TypingSession(view, this)));
@@ -54,15 +81,25 @@ export default class AutoCorrecter extends Plugin {
 		for (const session of this.sessions) session.destroy();
 	}
 
-	async saveSettings() {
+	private invalidateReviews() {
 		this.epoch++;
 		this.retryAfter = 0;
 		for (const session of this.sessions) session.cancel();
+	}
+
+	async saveSettings() {
+		this.invalidateReviews();
 		await this.saveData(this.settings);
 	}
 
 	async getLLMResponse(text: string, manual: boolean): Promise<string | null> {
+		if (!this.reviewEnabled(manual) || !requireApiVersion("1.11.4")) return null;
 		if (!manual && Date.now() < this.retryAfter) return null;
+		const key = this.app.secretStorage.getSecret(this.secretName)?.trim();
+		if (!key || !key.startsWith("gsk_")) {
+			if (manual) new Notice("Choose a Groq API key in Inline Autocorrect settings.");
+			return null;
+		}
 		const epoch = this.epoch;
 		const status = this.settings.status_notices ? new Notice("Checking spelling…", 10000) : null;
 		try {
@@ -71,7 +108,7 @@ export default class AutoCorrecter extends Plugin {
 				url: "https://api.groq.com/openai/v1/chat/completions",
 				headers: {
 					"Content-Type": "application/json",
-					Authorization: "Bearer " + this.settings.api_key.trim(),
+					Authorization: "Bearer " + key,
 				},
 				body: JSON.stringify({
 					model: this.settings.model,
@@ -80,7 +117,23 @@ export default class AutoCorrecter extends Plugin {
 						{ role: "user", content: JSON.stringify({ text }) },
 					],
 					temperature: 0,
-					max_tokens: 1024,
+					max_completion_tokens: 1024,
+					...(/^openai\/gpt-oss-(20|120)b$/.test(this.settings.model) ? {
+						reasoning_effort: "low",
+						include_reasoning: false,
+						response_format: {
+							type: "json_schema",
+							json_schema: {
+								name: "spelling",
+								strict: true,
+								schema: {
+									type: "object", additionalProperties: false,
+									properties: { corrected: { type: "string" } },
+									required: ["corrected"],
+								},
+							},
+						},
+					} : {}),
 				}),
 			});
 			const body = response.json as { choices?: { finish_reason?: unknown; message?: { content?: unknown } }[] } | null;
@@ -198,7 +251,7 @@ class TypingSession {
 			if (this.view.state.doc !== doc || !this.ready() || !this.view.hasFocus ||
 				!settings.automatic_correction) return;
 			if (entered || boundary) this.fix(line, false, end);
-			if (!settings.api_key.trim()) return;
+			if (!this.plugin.reviewEnabled(false)) return;
 			if (entered) void this.review(line.number, false, true);
 			else this.timer = this.view.dom.win.setTimeout(() => void this.review(line.number, false, false),
 				settings.correction_delay_ms);
@@ -211,7 +264,7 @@ class TypingSession {
 		const { doc, selection } = this.view.state;
 		const line = doc.lineAt(selection.main.head);
 		this.fix(line, true);
-		if (this.plugin.settings.api_key.trim()) await this.review(line.number, true, true);
+		if (this.plugin.reviewEnabled(true)) await this.review(line.number, true, true);
 	}
 
 	private fix(line: Line, manual: boolean, end?: number) {
@@ -230,7 +283,7 @@ class TypingSession {
 
 	private async review(number: number, manual: boolean, finished: boolean) {
 		const { settings, epoch } = this.plugin;
-		if (!this.ready() || number > this.view.state.doc.lines || !settings.api_key.trim() ||
+		if (!this.ready() || number > this.view.state.doc.lines || !this.plugin.reviewEnabled(manual) ||
 			(!manual && (!settings.automatic_correction || !this.view.hasFocus))) return;
 		const file = this.info?.file;
 		const { doc, selection } = this.view.state;
@@ -280,10 +333,10 @@ class AutocorrectSettingsTab extends PluginSettingTab {
 				}));
 			};
 
-		return [
+		const local: SettingRow[] = [
 			{
 				name: "Automatic correction",
-				desc: "Fix common English typos on a space or punctuation. The current line command works even when this is off.",
+				desc: "Fix common English typos when you type a space or punctuation.",
 				render: toggle("automatic_correction"),
 			},
 			{
@@ -302,22 +355,37 @@ class AutocorrectSettingsTab extends PluginSettingTab {
 						}));
 				},
 			},
+		];
+		if (!requireApiVersion("1.11.4")) return local;
+		const plugin = this.autocorrect;
+		return [
+			...local,
+			{
+				name: "Groq review",
+				desc: "Send eligible lines to Groq for harder typos. Automatic review runs after a pause or on Enter. This choice applies to this vault on this device.",
+				render: row => {
+					row.addDropdown(menu => menu.addOptions({
+						off: "Off", manual: "Command only", automatic: "Automatic and command",
+					}).setValue(plugin.mode).onChange(value => {
+						if (value === "off" || value === "manual" || value === "automatic") {
+							plugin.setReview(value, plugin.secretName);
+						}
+					}));
+				},
+			},
 			{
 				name: "Groq API key",
-				desc: "Leave blank for offline use. Adding a key sends eligible lines to Groq for harder typos. The key is saved in this vault’s plugin settings.",
+				desc: "Select or create a Groq key in Obsidian’s secret storage. Groq usage limits and charges may apply.",
 				render: row => {
-					row.addText(text => {
-						text.inputEl.type = "password";
-						text.setPlaceholder("Offline").setValue(settings.api_key).onChange(async value => {
-							settings.api_key = value.trim();
-							await save();
-						});
-					});
+					if (!requireApiVersion("1.11.4")) return;
+					new SecretComponent(plugin.app, row.controlEl)
+						.setValue(plugin.secretName)
+						.onChange(name => plugin.setReview(plugin.mode, name ?? ""));
 				},
 			},
 			{
 				name: "Review delay",
-				desc: "Wait this many milliseconds after typing stops before contacting Groq (minimum 300).",
+				desc: "Milliseconds to wait after typing stops before automatic review (minimum 300).",
 				render: row => {
 					row.addText(text => text.setPlaceholder("1200").setValue(String(settings.correction_delay_ms))
 						.onChange(async value => {

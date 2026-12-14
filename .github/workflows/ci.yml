@@ -45,5 +45,13 @@ jobs:
 
       - name: Run Obsidian desktop tests
         env:
+          LISTING_SCREENSHOTS: "1"
           OBSIDIAN_PATH: ${{ runner.temp }}/squashfs-root/obsidian
         run: timeout 180s xvfb-run -a npm run test:e2e
+
+      - name: Save test vault screenshots
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: plugin-screenshots
+          path: test-results/*.png
+          retention-days: 3

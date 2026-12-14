@@ -3,7 +3,7 @@
 	"name": "Inline Autocorrect",
 	"version": "2.2.0",
 	"minAppVersion": "1.5.3",
-	"description": "Fix common English typos as you type, with optional Groq review for harder spelling mistakes.",
+	"description": "Fix common English typos as you type, even offline. Keep your Markdown intact, undo a fix, or add names to your personal dictionary.",
 	"author": "William Keating",
 	"authorUrl": "https://github.com/WilliamKeating",
 	"fundingUrl": "https://www.buymeacoffee.com/williamkeating",

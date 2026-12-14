@@ -16,9 +16,9 @@ test("Autocorrect in a temporary Obsidian vault", async () => {
 	test.setTimeout(120_000);
 
 	const root = await mkdtemp(path.join(os.tmpdir(), "obsidian-autocorrect-e2e-"));
-	const vault = path.join(root, "vault");
+	const vault = path.join(root, "Notes");
 	const pluginDir = path.join(vault, ".obsidian", "plugins", PLUGIN_ID);
-	const notePath = path.join(vault, "Autocorrect E2E.md");
+	const notePath = path.join(vault, "Inline Autocorrect.md");
 	const xdgConfigHome = path.join(root, "xdg-config");
 	const obsidianConfigDir = path.join(xdgConfigHome, "obsidian");
 	const repoRoot = path.resolve(__dirname, "..");
@@ -132,7 +132,7 @@ test("Autocorrect in a temporary Obsidian vault", async () => {
 			await new Promise<void>((resolve) =>
 				window.app.workspace.onLayoutReady(resolve)
 			);
-			const file = window.app.vault.getAbstractFileByPath("Autocorrect E2E.md");
+			const file = window.app.vault.getAbstractFileByPath("Inline Autocorrect.md");
 			if (!file) {
 				throw new Error("E2E note was not found in the test vault.");
 			}
@@ -226,7 +226,7 @@ test("Autocorrect in a temporary Obsidian vault", async () => {
 		await test.step("Use only the masked line and discard a stale Groq result", async () => {
 			await page.evaluate(id => {
 				const plugin = window.app.plugins.plugins[id];
-				plugin.settings.api_key = "test-only";
+				plugin.setReview("manual", "test-only");
 				plugin.settings.automatic_correction = false;
 				plugin.getLLMResponse = async (text: string) => {
 					window.reviewInput = text;
@@ -261,6 +261,7 @@ test("Autocorrect in a temporary Obsidian vault", async () => {
 		await test.step("Delayed review waits for a completed word", async () => {
 			await page.evaluate(id => {
 				const plugin = window.app.plugins.plugins[id];
+				plugin.setReview("automatic", "test-only");
 				plugin.settings.automatic_correction = true;
 				// Complete this check before external spelling tools can act.
 				plugin.settings.correction_delay_ms = 10;
@@ -280,7 +281,39 @@ test("Autocorrect in a temporary Obsidian vault", async () => {
 			expect(await page.evaluate(() => window.calls)).toEqual(["Try an alternitive"]);
 		});
 
-		await test.step("Show personal words and a masked key in plugin settings", async () => {
+		await page.evaluate(id => {
+			const plugin = window.app.plugins.plugins[id];
+			plugin.settings.correction_delay_ms = 1200;
+			plugin.settings.ignored_words = "Maya, Everfern";
+			plugin.setReview("off", "");
+		}, PLUGIN_ID);
+		if (process.env.LISTING_SCREENSHOTS) {
+			await page.setViewportSize({ width: 1200, height: 800 });
+			await page.evaluate(() => window.app.workspace.leftSplit.collapse());
+			await setNote([
+				"Fix typos as you type. No account or internet connection needed.",
+				"",
+				"## What you type",
+				"`I recieved teh notes from [[Maya]].`",
+				"",
+				"## What stays in your note",
+				"I recieved teh notes from [[Maya]].",
+				"",
+				"## Keep the words you meant",
+				"- **Undo** a fix to keep your spelling for this session.",
+				"- Add names like **Everfern** to **Personal words** to keep them every time.",
+				"- Use **Autocorrect current line** to check pasted text.",
+				"",
+			].join("\n"), 6);
+			await run();
+			await expect.poll(note).toContain("I received the notes from [[Maya]].");
+			await page.evaluate(() => window.app.workspace.activeEditor.editor.setCursor({line: 12, ch: 0}));
+			await page.evaluate(() => document.fonts.ready);
+			await page.waitForTimeout(350);
+			await page.screenshot({ path: "test-results/inline-autocorrect.png", scale: "css" });
+		}
+
+		await test.step("Show personal words and optional Groq review in settings", async () => {
 			await page.evaluate(async id => {
 				await window.app.setting.open();
 				await window.app.setting.openTabById(id);
@@ -290,11 +323,19 @@ test("Autocorrect in a temporary Obsidian vault", async () => {
 				for (const surface of context.pages()) {
 					const personal = surface.getByText("Personal words", { exact: true });
 					if (await personal.first().isVisible()) {
-						return surface.locator('input[type="password"]:visible').count();
+						return surface.getByText("Groq API key", { exact: true }).count();
 					}
 				}
 				return 0;
 			}).toBe(1);
+			if (process.env.LISTING_SCREENSHOTS) {
+				for (const surface of context.pages()) {
+					if (!await surface.getByText("Personal words", { exact: true }).first().isVisible()) continue;
+					await surface.setViewportSize({ width: 1200, height: 800 });
+					await surface.waitForTimeout(350);
+					await surface.screenshot({ path: "test-results/settings.png", scale: "css" });
+				}
+			}
 		});
 	} finally {
 		if (browser) {
