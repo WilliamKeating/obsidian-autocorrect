@@ -318,6 +318,11 @@ test("Autocorrect in a temporary Obsidian vault", async () => {
 				await window.app.setting.open();
 				await window.app.setting.openTabById(id);
 			}, PLUGIN_ID);
+			await page.waitForTimeout(700);
+			for (const [index, surface] of context.pages().entries()) {
+				console.log("Settings surface", index, (await surface.locator("body").innerText()).slice(-1400));
+				await surface.screenshot({ path: `test-results/window-${index}.png`, scale: "css" });
+			}
 			// Desktop versions may give Settings its own window.
 			await expect.poll(async () => {
 				for (const surface of context.pages()) {
