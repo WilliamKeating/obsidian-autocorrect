@@ -33,8 +33,10 @@ jobs:
 
       - name: Verify and extract the latest Obsidian AppImage
         working-directory: ${{ runner.temp }}
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          curl -fsSL --retry 3 https://api.github.com/repos/obsidianmd/obsidian-releases/releases/latest > release.json
+          gh api repos/obsidianmd/obsidian-releases/releases/latest > release.json
           asset=$(jq -ce '.assets[] | select(.name | test("^Obsidian-[0-9.]+\\.AppImage$"))' release.json)
           url=$(jq -er '.browser_download_url' <<< "$asset")
           digest=$(jq -er '.digest | select(startswith("sha256:")) | ltrimstr("sha256:")' <<< "$asset")
