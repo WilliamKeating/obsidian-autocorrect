@@ -26,7 +26,16 @@ export default class AutoCorrecter extends Plugin {
 	private retryAfter = 0;
 
 	async onload() {
-		this.settings = { ...DEFAULT_SETTINGS, ...await this.loadData() };
+		const saved: unknown = await this.loadData();
+		this.settings = { ...DEFAULT_SETTINGS };
+		if (saved && typeof saved === "object") {
+			for (const [key, value] of Object.entries(saved as Record<string, unknown>)) {
+				if (!Object.prototype.hasOwnProperty.call(DEFAULT_SETTINGS, key)) continue;
+				if (typeof value !== typeof DEFAULT_SETTINGS[key as keyof typeof DEFAULT_SETTINGS]) continue;
+				if (key === "correction_delay_ms" && (typeof value !== "number" || !Number.isSafeInteger(value) || value < 300 || value > 2147483647)) continue;
+				Object.assign(this.settings, { [key]: value });
+			}
+		}
 		this.registerEditorExtension(ViewPlugin.define(view => new TypingSession(view, this)));
 		this.addCommand({
 			id: "autocorrect-current-line",
@@ -37,7 +46,7 @@ export default class AutoCorrecter extends Plugin {
 				}
 			},
 		});
-		this.addSettingTab(new SettingTab(this.app, this));
+		this.addSettingTab(new AutocorrectSettingsTab(this.app, this));
 	}
 
 	onunload() {
@@ -74,7 +83,8 @@ export default class AutoCorrecter extends Plugin {
 					max_tokens: 1024,
 				}),
 			});
-			const choice = response.json?.choices?.[0];
+			const body = response.json as { choices?: { finish_reason?: unknown; message?: { content?: unknown } }[] } | null;
+			const choice = body?.choices?.[0];
 			if (choice?.finish_reason !== "stop" || typeof choice.message?.content !== "string") return null;
 			return parseCorrectionResponse(choice.message.content);
 		} catch {
@@ -112,7 +122,7 @@ function prose(view: EditorView, line: Line): string {
 }
 
 class TypingSession {
-	private timer?: ReturnType<typeof setTimeout>;
+	private timer?: number;
 	private rejected = new Set<string>();
 	private applied = new Map<string, string>();
 	private pending = new Map<number, Line>();
@@ -135,7 +145,7 @@ class TypingSession {
 	}
 
 	cancel() {
-		clearTimeout(this.timer);
+		this.view.dom.win.clearTimeout(this.timer);
 		this.pending.clear();
 	}
 
@@ -147,7 +157,7 @@ class TypingSession {
 	update(update: ViewUpdate) {
 		if (!update.docChanged) return;
 		if (update.transactions.some(t => t.isUserEvent("autocorrect"))) return;
-		clearTimeout(this.timer);
+		this.view.dom.win.clearTimeout(this.timer);
 		// A changed line invalidates its pending review even if it is retyped
 		// exactly as before. Typing on the next line can continue after Enter.
 		for (const [number, original] of this.pending) {
@@ -161,7 +171,7 @@ class TypingSession {
 				if (inserted.length > 20) return;
 				const original = inserted.toString();
 				if (this.applied.get(original) === update.startState.sliceDoc(from, to)) {
-					if (this.rejected.size >= 100) this.rejected.delete(this.rejected.values().next().value);
+					if (this.rejected.size >= 100) this.rejected.delete(Array.from(this.rejected)[0]);
 					this.rejected.add(original.toLowerCase());
 				}
 			});
@@ -190,7 +200,7 @@ class TypingSession {
 			if (entered || boundary) this.fix(line, false, end);
 			if (!settings.api_key.trim()) return;
 			if (entered) void this.review(line.number, false, true);
-			else this.timer = setTimeout(() => void this.review(line.number, false, false),
+			else this.timer = this.view.dom.win.setTimeout(() => void this.review(line.number, false, false),
 				settings.correction_delay_ms);
 		});
 	}
@@ -211,7 +221,7 @@ class TypingSession {
 	private apply(line: Line, edits: Edit[]) {
 		if (!edits.length) return;
 		const changes = edits.map(({ from, to, insert }) => {
-			if (this.applied.size >= 100) this.applied.delete(this.applied.keys().next().value);
+			if (this.applied.size >= 100) this.applied.delete(Array.from(this.applied.keys())[0]);
 			this.applied.set(line.text.slice(from, to), insert);
 			return { from: line.from + from, to: line.from + to, insert };
 		});
@@ -248,97 +258,101 @@ class TypingSession {
 	}
 }
 
-class SettingTab extends PluginSettingTab {
-	plugin: AutoCorrecter;
+interface SettingRow {
+	name: string;
+	desc: string;
+	render: (row: Setting) => void;
+}
 
-	constructor(app: App, plugin: AutoCorrecter) {
-		super(app, plugin);
-		this.plugin = plugin;
+class AutocorrectSettingsTab extends PluginSettingTab {
+	constructor(app: App, private autocorrect: AutoCorrecter) {
+		super(app, autocorrect);
 	}
 
-	display(): void {
-		const { containerEl } = this;
-
-		containerEl.empty();
-
-		new Setting(containerEl)
-			.setName("Automatic correction")
-			.setDesc("Fix common English typos when you type a space or punctuation. The current line command works even when this is off.")
-			.addToggle(toggle => toggle.setValue(this.plugin.settings.automatic_correction)
-				.onChange(async value => {
-					this.plugin.settings.automatic_correction = value;
-					await this.plugin.saveSettings();
+	getSettingDefinitions(): SettingRow[] {
+		const { settings } = this.autocorrect;
+		const save = () => this.autocorrect.saveSettings();
+		const toggle = (key: "automatic_correction" | "correct_on_enter" | "status_notices") =>
+			(row: Setting) => {
+				row.addToggle(control => control.setValue(settings[key]).onChange(async value => {
+					settings[key] = value;
+					await save();
 				}));
+			};
 
-		new Setting(containerEl)
-			.setName("Correct on Enter")
-			.setDesc("Check the last word when you start a new line.")
-			.addToggle(toggle => toggle.setValue(this.plugin.settings.correct_on_enter)
-				.onChange(async value => {
-					this.plugin.settings.correct_on_enter = value;
-					await this.plugin.saveSettings();
-				}));
-
-		new Setting(containerEl)
-			.setName("Personal words")
-			.setDesc("Never change these words. Separate names or terms with commas or new lines.")
-			.addTextArea(text => text.setPlaceholder("Names, products, shorthand")
-				.setValue(this.plugin.settings.ignored_words)
-				.onChange(async value => {
-					this.plugin.settings.ignored_words = value;
-					await this.plugin.saveSettings();
-				}));
-
-		new Setting(containerEl).setName("Optional Groq review").setHeading();
-		new Setting(containerEl)
-			.setName("Groq API key")
-			.setDesc("Leave blank for offline use. Adding a key sends eligible lines to Groq for harder typos. The key is saved in this vault’s plugin settings.")
-			.addText(text => {
-				text.inputEl.type = "password";
-				text.setPlaceholder("Offline").setValue(this.plugin.settings.api_key)
-					.onChange(async value => {
-						this.plugin.settings.api_key = value.trim();
-						await this.plugin.saveSettings();
+		return [
+			{
+				name: "Automatic correction",
+				desc: "Fix common English typos on a space or punctuation. The current line command works even when this is off.",
+				render: toggle("automatic_correction"),
+			},
+			{
+				name: "Correct on Enter",
+				desc: "Check the last word when you start a new line.",
+				render: toggle("correct_on_enter"),
+			},
+			{
+				name: "Personal words",
+				desc: "Never change these words. Separate names or terms with commas or new lines.",
+				render: row => {
+					row.addTextArea(text => text.setPlaceholder("Names, products, shorthand")
+						.setValue(settings.ignored_words).onChange(async value => {
+							settings.ignored_words = value;
+							await save();
+						}));
+				},
+			},
+			{
+				name: "Groq API key",
+				desc: "Leave blank for offline use. Adding a key sends eligible lines to Groq for harder typos. The key is saved in this vault’s plugin settings.",
+				render: row => {
+					row.addText(text => {
+						text.inputEl.type = "password";
+						text.setPlaceholder("Offline").setValue(settings.api_key).onChange(async value => {
+							settings.api_key = value.trim();
+							await save();
+						});
 					});
-			});
+				},
+			},
+			{
+				name: "Review delay",
+				desc: "Wait this many milliseconds after typing stops before contacting Groq (minimum 300).",
+				render: row => {
+					row.addText(text => text.setPlaceholder("1200").setValue(String(settings.correction_delay_ms))
+						.onChange(async value => {
+							const delay = Number(value);
+							if (Number.isSafeInteger(delay) && delay >= 300 && delay <= 2147483647) {
+								settings.correction_delay_ms = delay;
+								await save();
+							}
+						}));
+				},
+			},
+			{
+				name: "Groq model",
+				desc: "Model used for optional spelling review.",
+				render: row => {
+					row.addText(text => text.setPlaceholder(DEFAULT_SETTINGS.model)
+						.setValue(settings.model).onChange(async value => {
+							settings.model = value.trim() || DEFAULT_SETTINGS.model;
+							await save();
+						}));
+				},
+			},
+			{
+				name: "Show review status",
+				desc: "Show a notice while waiting for Groq.",
+				render: toggle("status_notices"),
+			},
+		];
+	}
 
-		new Setting(containerEl)
-			.setName("Review delay")
-			.setDesc("Wait this many milliseconds after typing stops before contacting Groq (minimum 300).")
-			.addText((text) =>
-				text
-					.setPlaceholder("1200")
-					.setValue(String(this.plugin.settings.correction_delay_ms))
-					.onChange(async (value) => {
-						const parsed = Number.parseInt(value, 10);
-						if (!Number.isNaN(parsed) && parsed >= 300) {
-							this.plugin.settings.correction_delay_ms = parsed;
-							await this.plugin.saveSettings();
-						}
-					})
-			);
-
-		new Setting(containerEl)
-			.setName("Groq model")
-			.setDesc("OpenAI-compatible Groq model used for autocorrection.")
-			.addText((text) =>
-				text
-					.setPlaceholder(DEFAULT_SETTINGS.model)
-					.setValue(this.plugin.settings.model)
-					.onChange(async (value) => {
-						this.plugin.settings.model =
-							value.trim() || DEFAULT_SETTINGS.model;
-						await this.plugin.saveSettings();
-					})
-			);
-
-		new Setting(containerEl)
-			.setName("Show review status")
-			.setDesc("Show a notice while waiting for Groq.")
-			.addToggle(toggle => toggle.setValue(this.plugin.settings.status_notices)
-				.onChange(async value => {
-					this.plugin.settings.status_notices = value;
-					await this.plugin.saveSettings();
-				}));
+	// Obsidian versions before 1.13 render the same rows via display().
+	display() {
+		this.containerEl.empty();
+		for (const row of this.getSettingDefinitions()) {
+			row.render(new Setting(this.containerEl).setName(row.name).setDesc(row.desc));
+		}
 	}
 }

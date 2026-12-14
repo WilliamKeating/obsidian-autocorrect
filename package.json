@@ -1,32 +1,41 @@
 {
 	"name": "obsidian-autocorrect",
-	"version": "2.1.0",
+	"version": "2.2.0",
 	"description": "Fix common English typos as you type, with optional Groq review for harder spelling mistakes.",
 	"main": "main.js",
 	"scripts": {
 		"dev": "node esbuild.config.mjs",
 		"build": "tsc -noEmit -skipLibCheck && node esbuild.config.mjs production",
-		"test": "vitest run correction.test.ts",
+		"test": "vitest run",
 		"test:e2e": "playwright test",
-		"version": "node version-bump.mjs && git add manifest.json versions.json"
+		"version": "node version-bump.mjs && git add manifest.json versions.json",
+		"lint": "eslint .",
+		"check": "npm run lint && npm test && npm run build && node scripts/check-release.mjs"
 	},
 	"keywords": [],
-	"author": "",
+	"author": "William Keating",
 	"license": "MIT",
 	"devDependencies": {
-		"@codemirror/commands": "6.3.3",
-		"@codemirror/language": "6.10.1",
-		"@codemirror/state": "6.4.0",
-		"@codemirror/view": "6.24.0",
-		"@playwright/test": "^1.44.1",
-		"@types/node": "^16.11.6",
-		"@typescript-eslint/eslint-plugin": "5.29.0",
-		"@typescript-eslint/parser": "5.29.0",
-		"builtin-modules": "3.3.0",
-		"esbuild": "0.17.3",
-		"obsidian": "latest",
-		"tslib": "2.4.0",
-		"typescript": "4.7.4",
-		"vitest": "^0.34.6"
+		"@codemirror/commands": "6.11.2",
+		"@codemirror/language": "6.13.1",
+		"@codemirror/state": "6.7.6",
+		"@codemirror/view": "6.43.13",
+		"@playwright/test": "^1.66.0",
+		"@types/node": "^22.0.0",
+		"esbuild": "^0.28.2",
+		"eslint": "^9.39.0",
+		"eslint-plugin-obsidianmd": "^0.6.0",
+		"obsidian": "1.16.0",
+		"tslib": "^2.8.1",
+		"typescript": "~5.9.3",
+		"typescript-eslint": "^8.35.1",
+		"vite": "^7.3.0",
+		"vitest": "^5.1.2"
+	},
+	"private": true,
+	"overrides": {
+		"eslint-plugin-n": {
+			"minimatch": "^11.0.13"
+		}
 	}
 }

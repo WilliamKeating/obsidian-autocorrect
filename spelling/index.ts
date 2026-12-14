@@ -59,5 +59,5 @@ export function localSpelling(word: string): string | undefined {
 			if ((frequency.get(restored) ?? 0) >= 395) candidates.add(restored);
 		}
 	}
-	if (candidates.size === 1) return candidates.values().next().value;
+	if (candidates.size === 1) return Array.from(candidates)[0];
 }

@@ -19,7 +19,7 @@ export function maskLine(line: string): string {
 	const blank = (span: string) => " ".repeat(span.length);
 	return blank(prefix) + body
 		.replace(/(^|\s)(_{1,2})([^_]+?)\2(?=$|[\s.,!?;:])/g,
-			(_, space, marker, content) => space + blank(marker) + content + blank(marker))
+			(_: string, space: string, marker: string, content: string) => space + blank(marker) + content + blank(marker))
 		.replace(/\[\[.*?(?:\]\]|$)|\[[^\]]*\](?:\([^)]*(?:\)|$)|\[[^\]]*\])?|\x60[^\x60]*(?:\x60|$)|%%.*?(?:%%|$)|\$[^$]*\$|<[^>]*>/g, blank)
 		.replace(/\S+/g, token => /[@#^\\/]|[\w-]\.[a-zA-Z]/.test(token) ? blank(token) : token);
 }
@@ -35,7 +35,7 @@ const words = /[\p{L}\p{M}\p{N}_]+(?:['’-][\p{L}\p{M}\p{N}_]+)*/gu;
 export function localEdits(text: string, ignored: Set<string>, end?: number): Edit[] {
 	const edits: Edit[] = [];
 	for (const match of text.matchAll(words)) {
-		const word = match[0], from = match.index!;
+		const word = match[0], from = match.index;
 		const to = from + word.length;
 		if (end !== undefined && to !== end) continue;
 		if (ignored.has(word.toLowerCase())) continue;
@@ -76,7 +76,7 @@ export function parseCorrectionResponse(content: string): string | null {
 	const legacy = content.trim().match(/^<corrected_text>([^\r\n]*)<\/corrected_text>$/);
 	if (legacy) return legacy[1];
 	try {
-		const parsed = JSON.parse(content);
+		const parsed = JSON.parse(content) as { corrected?: unknown } | null;
 		return typeof parsed?.corrected === "string" ? parsed.corrected : null;
 	} catch {
 		return null;
@@ -107,11 +107,11 @@ export function remoteEdits(original: string, candidate: string | null): Edit[] 
 	let index = 0, end = 0, newEnd = 0;
 	for (const match of original.matchAll(words)) {
 		const next = replacements[index++];
-		const from = match.index!, word = match[0];
+		const from = match.index, word = match[0];
 		if (!next || original.slice(end, from) !== candidate.slice(newEnd, next.index)) return [];
 		const insert = next[0];
 		end = from + word.length;
-		newEnd = next.index! + insert.length;
+		newEnd = next.index + insert.length;
 		if (word === insert) continue;
 		if (localSpelling(word) !== insert && (
 			!unknown(word) || !known(insert) || word[0] !== insert[0] ||

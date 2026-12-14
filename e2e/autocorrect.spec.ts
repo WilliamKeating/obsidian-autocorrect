@@ -1,11 +1,10 @@
 import { Browser, chromium, expect, test } from "@playwright/test";
 import { spawn, type ChildProcessWithoutNullStreams } from "child_process";
 import { cp, mkdir, mkdtemp, rm, writeFile } from "fs/promises";
-import http from "http";
 import os from "os";
 import path from "path";
 
-const PLUGIN_ID = "obsidian-autocorrect";
+const PLUGIN_ID = "inline-autocorrect";
 const COMMAND_ID = `${PLUGIN_ID}:autocorrect-current-line`;
 
 test.skip(
@@ -23,14 +22,12 @@ test("Autocorrect in a temporary Obsidian vault", async () => {
 	const xdgConfigHome = path.join(root, "xdg-config");
 	const obsidianConfigDir = path.join(xdgConfigHome, "obsidian");
 	const repoRoot = path.resolve(__dirname, "..");
-	const remoteDebuggingPort = 9222;
 	let obsidian: ChildProcessWithoutNullStreams | null = null;
 	let browser: Browser | null = null;
 
 	await mkdir(pluginDir, { recursive: true });
 	await cp(path.join(repoRoot, "main.js"), path.join(pluginDir, "main.js"));
 	await cp(path.join(repoRoot, "manifest.json"), path.join(pluginDir, "manifest.json"));
-	await cp(path.join(repoRoot, "styles.css"), path.join(pluginDir, "styles.css"));
 	await writeFile(notePath, "teh quick brown fox", "utf8");
 	await writeFile(
 		path.join(vault, ".obsidian", "community-plugins.json"),
@@ -59,6 +56,7 @@ test("Autocorrect in a temporary Obsidian vault", async () => {
 	await writeFile(
 		path.join(obsidianConfigDir, "obsidian.json"),
 		JSON.stringify({
+			updateDisabled: true,
 			vaults: {
 				e2e: {
 					path: vault,
@@ -83,7 +81,9 @@ test("Autocorrect in a temporary Obsidian vault", async () => {
 		obsidian = spawn(process.env.OBSIDIAN_PATH as string, [
 			vault,
 			`--user-data-dir=${obsidianConfigDir}`,
-			`--remote-debugging-port=${remoteDebuggingPort}`,
+			"--remote-debugging-port=0",
+			// Only the disposable test profile uses a mock macOS Keychain.
+			...(process.platform === "darwin" ? ["--use-mock-keychain"] : []),
 			...(process.platform === "linux" ? ["--no-sandbox"] : []),
 			"--disable-gpu",
 		], {
@@ -94,15 +94,8 @@ test("Autocorrect in a temporary Obsidian vault", async () => {
 				HOME: root,
 			},
 		});
-		obsidian.stdout.on("data", (data) => process.stdout.write(data));
-		obsidian.stderr.on("data", (data) => process.stderr.write(data));
-
-		await waitForCdp(remoteDebuggingPort);
-		console.log("Connected to Obsidian CDP endpoint");
-		browser = await chromium.connectOverCDP(
-			`http://127.0.0.1:${remoteDebuggingPort}`,
-			{ timeout: 10_000 }
-		);
+		const endpoint = await waitForCdp(obsidian);
+		browser = await chromium.connectOverCDP(endpoint, { timeout: 45_000 });
 		const context = browser.contexts()[0] ?? (await browser.newContext());
 		const page =
 			context.pages()[0] ??
@@ -118,17 +111,8 @@ test("Autocorrect in a temporary Obsidian vault", async () => {
 			timeout: 30_000,
 		});
 
-		const pluginDiagnostics = await page.evaluate(async (id) => {
+		await page.evaluate(async (id) => {
 			const plugins = window.app.plugins;
-			const describe = () => ({
-				enabledPlugins: Array.from(plugins.enabledPlugins ?? []),
-				loadedPlugins: Object.keys(plugins.plugins ?? {}),
-				manifestIds: Object.keys(plugins.manifests ?? {}),
-				methods: Object.getOwnPropertyNames(Object.getPrototypeOf(plugins)),
-				hasPlugin: Boolean(plugins.plugins?.[id]),
-				hasManifest: Boolean(plugins.manifests?.[id]),
-			});
-
 			await plugins.setEnable?.(true);
 			await plugins.loadManifests?.();
 			await plugins.enablePluginAndSave?.(id);
@@ -136,12 +120,7 @@ test("Autocorrect in a temporary Obsidian vault", async () => {
 			if (!plugins.plugins?.[id]) {
 				await plugins.loadPlugin?.(id);
 			}
-			return describe();
 		}, PLUGIN_ID);
-		console.log(
-			"Obsidian plugin diagnostics",
-			JSON.stringify(pluginDiagnostics, null, 2)
-		);
 		await page.waitForFunction(
 			(id) => Boolean(window.app?.plugins?.plugins?.[id]),
 			PLUGIN_ID,
@@ -318,39 +297,30 @@ test("Autocorrect in a temporary Obsidian vault", async () => {
 	}
 });
 
-async function waitForCdp(port: number): Promise<void> {
-	const deadline = Date.now() + 45_000;
-	while (Date.now() < deadline) {
-		if (await isCdpReady(port)) {
-			return;
-		}
-		await new Promise((ready) => setTimeout(ready, 500));
-	}
-	throw new Error("Timed out waiting for Obsidian CDP endpoint.");
-}
-
-function isCdpReady(port: number): Promise<boolean> {
-	return new Promise((resolve) => {
-		let settled = false;
-		const finish = (ready: boolean) => {
-			if (!settled) {
-				settled = true;
-				resolve(ready);
+// Use only the endpoint reported by this test process. A fixed port can
+// connect to another app or a different vault if it is already in use.
+function waitForCdp(child: ChildProcessWithoutNullStreams): Promise<string> {
+	return new Promise((resolve, reject) => {
+		const timeout = setTimeout(() => reject(new Error("Obsidian startup timed out")), 45000);
+		const fail = () => {
+			clearTimeout(timeout);
+			reject(new Error("Obsidian exited before the test could connect"));
+		};
+		child.once("error", fail);
+		child.once("exit", fail);
+		let output = "";
+		const listen = (data: Buffer) => {
+			output = (output + data.toString()).slice(-4096);
+			const match = output.match(/DevTools listening on (ws:\/\/127\.0\.0\.1:\d+\/devtools\/browser\/[a-f0-9-]{36})/i);
+			if (match) {
+				clearTimeout(timeout);
+				child.off("exit", fail);
+				child.stdout.off("data", listen);
+				child.stderr.off("data", listen);
+				resolve(match[1]);
 			}
 		};
-
-		const request = http.get(
-			`http://127.0.0.1:${port}/json/version`,
-			(response) => {
-				response.resume();
-				finish(response.statusCode === 200);
-			}
-		);
-
-		request.on("error", () => finish(false));
-		request.setTimeout(1000, () => {
-			request.destroy();
-			finish(false);
-		});
+		child.stdout.on("data", listen);
+		child.stderr.on("data", listen);
 	});
 }
