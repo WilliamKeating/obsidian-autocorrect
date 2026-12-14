@@ -23,7 +23,11 @@ The plugin sends at most one line per request directly to Groq. Only lines up to
 
 The default model is `openai/gpt-oss-120b`. The plugin rejects changes to word count, punctuation and whitespace. It discards late responses if the line changed. Network failures leave local spelling active.
 
-## Manual installation
+## Installation
+
+Version 2.2.1 and later require Obsidian 1.11.4 or newer. Find [Inline Autocorrect in the community directory](https://community.obsidian.md/plugins/inline-autocorrect) or install the files manually.
+
+### Manual installation
 
 1. Download `main.js` and `manifest.json` from the same [GitHub release](https://github.com/WilliamKeating/obsidian-autocorrect/releases) starting with 2.2.0, or build them from source.
 2. Close Obsidian. Put both files in `.obsidian/plugins/inline-autocorrect/` in your vault.

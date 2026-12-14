@@ -1,6 +1,6 @@
 {
 	"name": "obsidian-autocorrect",
-	"version": "2.2.0",
+	"version": "2.2.1",
 	"description": "Fix common English typos as you type, even offline. Keep your Markdown intact, undo a fix, or add names to your personal dictionary.",
 	"main": "main.js",
 	"scripts": {

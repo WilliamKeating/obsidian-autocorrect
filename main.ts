@@ -21,6 +21,10 @@ const DEFAULT_SETTINGS = {
 type ReviewMode = "off" | "manual" | "automatic";
 const REVIEW_PREFERENCE = "inline-autocorrect:groq";
 
+function isSettingsRecord(value: unknown): value is Record<string, unknown> {
+	return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
 // Only remember consent and a secret name on this device, scoped to the vault.
 // Neither a copied data.json nor a synced API key can turn on network access.
 export default class AutoCorrecter extends Plugin {
@@ -47,8 +51,8 @@ export default class AutoCorrecter extends Plugin {
 	async onload() {
 		const saved: unknown = await this.loadData();
 		this.settings = { ...DEFAULT_SETTINGS };
-		if (saved && typeof saved === "object") {
-			for (const [key, value] of Object.entries(saved as Record<string, unknown>)) {
+		if (isSettingsRecord(saved)) {
+			for (const [key, value] of Object.entries(saved)) {
 				if (!Object.prototype.hasOwnProperty.call(DEFAULT_SETTINGS, key)) continue;
 				if (typeof value !== typeof DEFAULT_SETTINGS[key as keyof typeof DEFAULT_SETTINGS]) continue;
 				if (key === "correction_delay_ms" && (typeof value !== "number" || !Number.isSafeInteger(value) || value < 300 || value > 2147483647)) continue;

@@ -20,6 +20,14 @@ beforeEach(() => {
 });
 
 describe("settings and optional review", () => {
+	it("uses offline defaults for malformed settings containers", async () => {
+		for (const saved of [null, [], "settings"]) {
+			const { plugin } = await load(saved);
+			expect(plugin.settings.automatic_correction).toBe(true);
+			expect(plugin.mode).toBe("off");
+		}
+	});
+
 	it("ignores damaged settings and unknown keys", async () => {
 		const { plugin } = await load({
 			api_key: 42, ignored_words: null, correction_delay_ms: -1,

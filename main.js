@@ -367,6 +367,9 @@ var DEFAULT_SETTINGS = {
   ignored_words: ""
 };
 var REVIEW_PREFERENCE = "inline-autocorrect:groq";
+function isSettingsRecord(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
 var AutoCorrecter = class extends import_obsidian.Plugin {
   constructor() {
     super(...arguments);
@@ -389,7 +392,7 @@ var AutoCorrecter = class extends import_obsidian.Plugin {
   async onload() {
     const saved = await this.loadData();
     this.settings = { ...DEFAULT_SETTINGS };
-    if (saved && typeof saved === "object") {
+    if (isSettingsRecord(saved)) {
       for (const [key, value] of Object.entries(saved)) {
         if (!Object.prototype.hasOwnProperty.call(DEFAULT_SETTINGS, key)) continue;
         if (typeof value !== typeof DEFAULT_SETTINGS[key]) continue;

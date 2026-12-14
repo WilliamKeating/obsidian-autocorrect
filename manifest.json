@@ -1,8 +1,8 @@
 {
 	"id": "inline-autocorrect",
 	"name": "Inline Autocorrect",
-	"version": "2.2.0",
-	"minAppVersion": "1.5.3",
+	"version": "2.2.1",
+	"minAppVersion": "1.11.4",
 	"description": "Fix common English typos as you type, even offline. Keep your Markdown intact, undo a fix, or add names to your personal dictionary.",
 	"author": "William Keating",
 	"authorUrl": "https://github.com/WilliamKeating",
