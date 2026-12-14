@@ -38,3 +38,43 @@ jobs:
           fi
           gh release create "$tag" main.js manifest.json --target "$GITHUB_SHA" \
             --title "Inline Autocorrect $tag" --generate-notes
+
+  attest:
+    needs: release
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Match the published files to the verified build
+        id: provenance
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag=$(jq -er '.version' manifest.json)
+          gh release download "$tag" -D "$RUNNER_TEMP/released" -p main.js -p manifest.json
+          for file in main.js manifest.json; do
+            if ! cmp "$file" "$RUNNER_TEMP/released/$file"; then
+              echo "::notice::The published release differs from this build. Skipping attestation."
+              exit 0
+            fi
+          done
+          if gh attestation verify main.js -R "$GITHUB_REPOSITORY" &&
+             gh attestation verify manifest.json -R "$GITHUB_REPOSITORY"; then
+            echo "Both files already have verified provenance."
+          else
+            echo "sign=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Attest the verified release files
+        if: steps.provenance.outputs.sign == 'true'
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: |
+            main.js
+            manifest.json
