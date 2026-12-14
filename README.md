@@ -2,7 +2,7 @@
 
 Type `I recieved teh notes from [[Maya]]` and you get `I received the notes from [[Maya]]`. Inline Autocorrect fixes common English spelling mistakes as you finish each word. It works offline without an account or an API key.
 
-![Inline Autocorrect fixes two typos and preserves a note link.](docs/inline-autocorrect.png)
+[See a before-and-after example in Obsidian](docs/inline-autocorrect.png)
 
 - **Keep typing.** A space or punctuation finishes a word. **Correct on Enter** also checks the last word when you start a new line.
 - **Undo a fix.** Your original spelling comes back and automatic checks skip it for the rest of the editor session.
@@ -34,6 +34,8 @@ The default model is `openai/gpt-oss-120b`. The plugin rejects changes to word c
 The plugin ID changed in 2.2.0. Disable the old plugin first to prevent duplicate corrections. Install the new version in its own folder and reassign any hotkey. Enter personal words again in settings. Keep the old settings file private because it may contain a plaintext key. Inline Autocorrect ignores legacy keys. If you use Groq, set it up again using the instructions above.
 
 ## Development
+
+See [Contributing](CONTRIBUTING.md) for bug reports, test cases and pull requests.
 
 Use Node.js 22.13 or newer on the 22.x line, or Node.js 24. Run `npm ci` and `npm run check` to lint, test, build and verify the release files. Set `OBSIDIAN_PATH` to the Obsidian executable and run `npm run test:e2e` for a desktop test with a temporary vault and simulated Groq replies.
 
